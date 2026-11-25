@@ -1,0 +1,1374 @@
+CLOUD-NATIVE ERP AND HRMS PLATFORM
+BACKEND API REFERENCE FOR FRONTEND INTEGRATION
+
+This reference contains the actual NestJS controller source and request DTOs from the backend, plus the role permission catalog and existing frontend API client. Routes are defined by combining the Controller and HTTP method decorators. Service implementations determine response shapes and additional business rules. Verify response contracts against the running backend before integration.
+Default development API base URL: http://localhost:3000. Authenticated requests use Authorization: Bearer <accessToken>. Login and password reset are public. Validation rejects properties not declared in DTOs. File upload endpoints use multipart/form-data.
+
+CONTROLLER FILES
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\access\auth.controller.ts
+======================================================================
+import { Body, Controller, HttpCode, Post, UseGuards } from '@nestjs/common';
+import { ThrottlerGuard } from '@nestjs/throttler';
+import { IsEmail, IsString, Length, Matches, MaxLength } from 'class-validator';
+import { AuthService } from './auth.service';
+import { Public } from './access.guard';
+
+class EmailDto {
+  @IsEmail() @MaxLength(254) email: string;
+}
+class LoginDto extends EmailDto {
+  @IsString() @Length(1, 72) password: string;
+}
+class ResetDto {
+  @IsString() @Matches(/^[a-f0-9]{64}$/) token: string;
+  @IsString() @Length(12, 72) password: string;
+}
+
+@Controller('auth')
+@Public()
+@UseGuards(ThrottlerGuard)
+export class AuthController {
+  constructor(private readonly auth: AuthService) {}
+
+  @Post('login') @HttpCode(200)
+  login(@Body() data: LoginDto) { return this.auth.login(data.email, data.password); }
+
+  @Post('forgot-password') @HttpCode(200)
+  async forgotPassword(@Body() data: EmailDto) {
+    await this.auth.requestPasswordReset(data.email);
+    return { message: 'If the account exists, a reset link will be sent.' };
+  }
+
+  @Post('reset-password') @HttpCode(200)
+  async resetPassword(@Body() data: ResetDto) {
+    await this.auth.resetPassword(data.token, data.password);
+    return { message: 'Password updated.' };
+  }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\access\background-session.controller.ts
+======================================================================
+import { Body, Controller, HttpCode, Post, Req, UseGuards } from '@nestjs/common';
+import { ThrottlerGuard } from '@nestjs/throttler';
+import { Matches } from 'class-validator';
+import { Public, RequirePermission } from './access.guard';
+import { BackgroundSessionService } from './background-session.service';
+
+class RefreshDto { @Matches(/^[a-f0-9]{64}$/) refreshToken: string }
+
+@Controller('attendance')
+export class AttendanceBackgroundController {
+  constructor(private readonly sessions: BackgroundSessionService) {}
+  @Post('background-session') @UseGuards(ThrottlerGuard) @RequirePermission('attendance.self')
+  create(@Req() request: { user: { id: string; tenantId: string } }) { return this.sessions.create(request.user.tenantId, request.user.id); }
+}
+
+@Controller('auth') @Public() @UseGuards(ThrottlerGuard)
+export class BackgroundAuthController {
+  constructor(private readonly sessions: BackgroundSessionService) {}
+  @Post('background-refresh') @HttpCode(200)
+  refresh(@Body() input: RefreshDto) { return this.sessions.refresh(input.refreshToken); }
+  @Post('background-logout') @HttpCode(200)
+  logout(@Body() input: RefreshDto) { return this.sessions.revoke(input.refreshToken); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\access\notifications.controller.ts
+======================================================================
+import { Controller, Get, Patch, Req } from '@nestjs/common';
+import { RequirePermission } from './access.guard';
+import { NotificationsService } from './notifications.service';
+
+type Request = { user: { id: string; tenantId: string } };
+@Controller('notifications')
+@RequirePermission('session.read')
+export class NotificationsController {
+  constructor(private readonly notifications: NotificationsService) {}
+  @Get() list(@Req() req: Request) { return this.notifications.list(req.user.tenantId, req.user.id); }
+  @Patch('read-all') readAll(@Req() req: Request) { return this.notifications.readAll(req.user.tenantId, req.user.id); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\access\session.controller.ts
+======================================================================
+import { Controller, Get, Req } from '@nestjs/common';
+import { RequirePermission } from './access.guard';
+
+@Controller('session')
+export class SessionController {
+  @Get() @RequirePermission('session.read')
+  current(@Req() req: { user: { id: string; tenantId: string; role: string } }) { return req.user; }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\access\users.controller.ts
+======================================================================
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { UserRole } from '@prisma/client';
+import { ThrottlerGuard } from '@nestjs/throttler';
+import { ArrayMaxSize, IsArray, IsBoolean, IsEmail, IsEnum, IsOptional, IsString, Length, MaxLength } from 'class-validator';
+import { RequirePermission } from './access.guard';
+import { UsersService } from './users.service';
+
+class CreateUserDto {
+  @IsEmail() @MaxLength(254) email: string;
+  @IsEnum(UserRole) role: UserRole;
+}
+class UpdateUserDto {
+  @IsOptional() @IsEnum(UserRole) role?: UserRole;
+  @IsOptional() @IsBoolean() active?: boolean;
+}
+class LinkEmployeeDto {
+  @IsString() @Length(1, 100) employeeId: string;
+}
+class CreateCustomRoleDto {
+  @IsString() @Length(1, 100) name: string;
+  @IsEnum(UserRole) baseRole: UserRole;
+  @IsArray() @ArrayMaxSize(100) @IsString({ each: true }) permissions: string[];
+}
+class AssignCustomRoleDto {
+  @IsOptional() @IsString() @Length(1, 100) customRoleId: string | null;
+}
+type RequestWithUser = { user: { id: string; tenantId: string } };
+
+@Controller('users')
+@RequirePermission('users.manage')
+export class UsersController {
+  constructor(private readonly users: UsersService) {}
+  @Get()
+  list(@Req() req: RequestWithUser) { return this.users.list(req.user.tenantId); }
+  @Get('custom-roles')
+  roles(@Req() req: RequestWithUser) { return this.users.listCustomRoles(req.user.tenantId); }
+  @Get('permission-catalog')
+  catalog() { return this.users.permissionCatalog(); }
+  @Post('custom-roles')
+  createRole(@Req() req: RequestWithUser, @Body() data: CreateCustomRoleDto) { return this.users.createCustomRole(req.user.tenantId, data); }
+  @Patch(':id/custom-role')
+  assignRole(@Req() req: RequestWithUser, @Param('id') id: string, @Body() data: AssignCustomRoleDto) { return this.users.assignCustomRole(req.user.tenantId, req.user.id, id, data.customRoleId ?? null); }
+  @Post()
+  create(@Req() req: RequestWithUser, @Body() data: CreateUserDto) { return this.users.create(req.user.tenantId, data); }
+  @Patch(':id')
+  update(@Req() req: RequestWithUser, @Param('id') id: string, @Body() data: UpdateUserDto) { return this.users.update(req.user.tenantId, req.user.id, id, data); }
+  @Patch(':id/employee')
+  linkEmployee(@Req() req: RequestWithUser, @Param('id') id: string, @Body() data: LinkEmployeeDto) { return this.users.linkEmployee(req.user.tenantId, id, data.employeeId); }
+  @Post(':id/reset-password') @HttpCode(200) @UseGuards(ThrottlerGuard)
+  async sendReset(@Req() req: RequestWithUser, @Param('id') id: string) {
+    await this.users.sendReset(req.user.tenantId, id);
+    return { message: 'If an active account exists, a reset link will be sent.' };
+  }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\app.controller.ts
+======================================================================
+import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
+import { AppService } from './app.service';
+import { Public } from './access/access.guard';
+import { PrismaService } from '../prisma/prisma.service';
+
+@Controller()
+export class AppController {
+  constructor(private readonly appService: AppService, private readonly prisma: PrismaService) {}
+
+  @Get()
+  @Public()
+  getHello(): string {
+    return this.appService.getHello();
+  }
+  @Get('health/database')
+  @Public()
+  async databaseHealth() {
+    try { await this.prisma.$queryRaw`SELECT 1`; return { status: 'connected' }; }
+    catch { throw new ServiceUnavailableException('Database unavailable'); }
+  }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\controllers\company.controller.ts
+======================================================================
+import { Body, Controller, Delete, Get, Param, Patch, Post, Req } from '@nestjs/common';
+import { PartialType } from '@nestjs/mapped-types';
+import { IsString, Length } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { CompanyService } from '../services/company.service';
+
+class CompanyDto {
+  @IsString() @Length(1, 200) name: string;
+  @IsString() @Length(1, 50) code: string;
+  @IsString() @Length(1, 500) address: string;
+  @IsString() @Length(1, 200) contactPerson: string;
+}
+class UpdateCompanyDto extends PartialType(CompanyDto) {}
+type AuthenticatedRequest = { user: { tenantId: string } };
+
+@Controller('companies')
+export class CompanyController {
+  constructor(private readonly companyService: CompanyService) {}
+
+  @Post() @RequirePermission('company.manage')
+  create(@Req() req: AuthenticatedRequest, @Body() data: CompanyDto) {
+    return this.companyService.create(req.user.tenantId, data);
+  }
+  @Get() @RequirePermission('company.read')
+  findAll(@Req() req: AuthenticatedRequest) {
+    return this.companyService.findAll(req.user.tenantId);
+  }
+  @Get(':id') @RequirePermission('company.read')
+  findOne(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+    return this.companyService.findOne(req.user.tenantId, id);
+  }
+  @Patch(':id') @RequirePermission('company.manage')
+  update(@Req() req: AuthenticatedRequest, @Param('id') id: string, @Body() data: UpdateCompanyDto) {
+    return this.companyService.update(req.user.tenantId, id, data);
+  }
+  @Delete(':id') @RequirePermission('company.manage')
+  remove(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+    return this.companyService.remove(req.user.tenantId, id);
+  }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\controllers\employee.controller.ts
+======================================================================
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { OmitType, PartialType } from '@nestjs/mapped-types';
+import { IsEmail, IsIn, IsNumber, IsOptional, IsString, Length, Min } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { EmployeeService } from '../services/employee.service';
+
+class EmployeeDto {
+  @IsString() @Length(1, 100) companyId: string;
+  @IsString() @Length(1, 200) name: string;
+  @IsString() @Length(1, 50) code: string;
+  @IsOptional() @IsEmail() @Length(1, 254) email?: string;
+  @IsIn(['hourly', 'basic']) payType: string;
+  @IsIn(['active', 'inactive']) status: string;
+  @IsOptional() @IsNumber({ allowNaN: false, allowInfinity: false }) @Min(0) rate?: number;
+  @IsOptional() @IsNumber({ allowNaN: false, allowInfinity: false }) @Min(0) basicSalary?: number;
+  @IsNumber({ allowNaN: false, allowInfinity: false }) @Min(0) advance: number;
+  @IsNumber({ allowNaN: false, allowInfinity: false }) @Min(0) loan: number;
+  @IsNumber({ allowNaN: false, allowInfinity: false }) @Min(0) lastMonthRemaining: number;
+}
+class UpdateEmployeeDto extends PartialType(OmitType(EmployeeDto, ['companyId', 'email'] as const)) {}
+type AuthenticatedRequest = { user: { tenantId: string } };
+
+@Controller('employees')
+export class EmployeeController {
+  constructor(private readonly service: EmployeeService) {}
+  @Post() @RequirePermission('employee.manage')
+  create(@Req() req: AuthenticatedRequest, @Body() data: EmployeeDto) { return this.service.create(req.user.tenantId, data); }
+  @Get() @RequirePermission('employee.read')
+  findAll(@Req() req: AuthenticatedRequest, @Query('companyId') companyId?: string) { return this.service.findAll(req.user.tenantId, companyId); }
+  @Get(':id') @RequirePermission('employee.read')
+  findOne(@Req() req: AuthenticatedRequest, @Param('id') id: string) { return this.service.findOne(req.user.tenantId, id); }
+  @Patch(':id') @RequirePermission('employee.manage')
+  update(@Req() req: AuthenticatedRequest, @Param('id') id: string, @Body() data: UpdateEmployeeDto) { return this.service.update(req.user.tenantId, id, data); }
+  @Delete(':id') @RequirePermission('employee.manage')
+  remove(@Req() req: AuthenticatedRequest, @Param('id') id: string) { return this.service.remove(req.user.tenantId, id); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\controllers\monthlyRecord.controller.ts
+======================================================================
+import {
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Delete,
+  Param,
+  Body,
+} from '@nestjs/common';
+import { MonthlyRecordService } from '../services/monthlyRecord.service';
+
+@Controller('monthly-records')
+export class MonthlyRecordController {
+  constructor(private readonly monthlyRecordService: MonthlyRecordService) {}
+
+  @Post()
+  async create(
+    @Body()
+    data: {
+      companyId: string;
+      month: string;
+      year: number;
+      entries: {
+        employeeId: string;
+        totalHours: number;
+        absents: number;
+        rate?: number;
+        basicSalary?: number;
+        payType: string;
+        totalSalary: number;
+        leaveDeduction: number;
+        advance: number;
+        loan: number;
+        netSalary: number;
+        lastMonthRemaining: number;
+        atm?: string;
+        hold: number;
+        payable: number;
+      }[];
+    }
+  ) {
+    return this.monthlyRecordService.createWithEntries(data);
+  }
+
+  @Get()
+  findAll() {
+    return this.monthlyRecordService.findAll();
+  }
+
+  @Get(':id')
+  findOne(@Param('id') id: string) {
+    return this.monthlyRecordService.findOne(id);
+  }
+
+  @Patch(':id')
+  update(
+    @Param('id') id: string,
+    @Body()
+    data: Partial<{
+      month: string;
+      year: number;
+      companyId: string;
+    }>
+  ) {
+    return this.monthlyRecordService.update(id, data);
+  }
+
+  @Delete(':id')
+  remove(@Param('id') id: string) {
+    return this.monthlyRecordService.remove(id);
+  }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\controllers\salary.controller.ts
+======================================================================
+import { Controller, Get, Post, Patch, Delete, Param, Body } from '@nestjs/common';
+import { SalaryService } from '../services/salary.service';
+import { SalaryCalculation } from '@prisma/client';
+
+// DTOs
+type CreateSalaryDto = Omit<SalaryCalculation, 'id'> & {
+  rate?: number | null;
+  basicSalary?: number | null;
+  monthlyRecordId?: string | null;
+  hold?: number | null;
+  atm?: string | null;
+};
+
+type UpdateSalaryDto = Partial<CreateSalaryDto>;
+
+@Controller('salaries')
+export class SalaryController {
+  constructor(private readonly salaryService: SalaryService) {}
+
+  @Post()
+  create(@Body() data: CreateSalaryDto) {
+    const sanitizedData = {
+      ...data,
+      rate: data.rate ?? undefined,
+      basicSalary: data.basicSalary ?? undefined,
+      monthlyRecordId: data.monthlyRecordId ?? undefined,
+      hold: data.hold ?? undefined,
+      atm: data.atm ?? undefined,
+    };
+    return this.salaryService.create(sanitizedData);
+  }
+
+  @Get()
+  findAll() {
+    return this.salaryService.findAll();
+  }
+
+  @Get(':id')
+  findOne(@Param('id') id: string) {
+    return this.salaryService.findOne(id);
+  }
+
+  @Patch(':id')
+  update(@Param('id') id: string, @Body() data: UpdateSalaryDto) {
+    const sanitizedData = {
+      ...data,
+      rate: data.rate ?? undefined,
+      basicSalary: data.basicSalary ?? undefined,
+      monthlyRecordId: data.monthlyRecordId ?? undefined,
+      hold: data.hold ?? undefined,
+      atm: data.atm ?? undefined,
+    };
+    return this.salaryService.update(id, sanitizedData);
+  }
+
+  @Delete(':id')
+  remove(@Param('id') id: string) {
+    return this.salaryService.remove(id);
+  }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\controllers\timesheet.controller.ts
+======================================================================
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req } from '@nestjs/common';
+import { OmitType, PartialType } from '@nestjs/mapped-types';
+import { Type } from 'class-transformer';
+import { ArrayMaxSize, ArrayMinSize, ArrayUnique, IsArray, IsIn, IsInt, IsNumber, IsOptional, IsString, Length, Matches, Max, Min } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { months, TimesheetService } from '../services/timeSheet.service';
+import { AbsenceShiftsService } from '../payroll/absence-shifts.service';
+
+class ImportTimesheetsDto {
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(5000) entries: unknown[];
+}
+class AbsenceDatesDto {
+  @IsArray() @ArrayMaxSize(31) @ArrayUnique() @IsString({ each: true }) @Matches(/^\d{4}-\d{2}-\d{2}$/, { each: true }) dates: string[];
+}
+class TimesheetDto {
+  @IsString() @Length(1, 100) employeeId: string;
+  @IsNumber({ allowNaN: false, allowInfinity: false }) @Min(0) @Max(744) totalHours: number;
+  @IsInt() @Min(0) @Max(31) absents: number;
+  @IsIn(months) month: string;
+  @IsInt() @Min(1900) @Max(9999) year: number;
+}
+class UpdateTimesheetDto extends PartialType(OmitType(TimesheetDto, ['employeeId'] as const)) {}
+class TimesheetQueryDto {
+  @IsOptional() @IsString() @Length(1, 100) companyId?: string;
+  @IsOptional() @IsIn(months) month?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1900) @Max(9999) year?: number;
+}
+type AuthenticatedRequest = { user: { id: string; tenantId: string } };
+
+@Controller('timesheets')
+export class TimesheetController {
+  constructor(private readonly service: TimesheetService, private readonly absenceShifts: AbsenceShiftsService) {}
+  @Post() @RequirePermission('timesheet.manage')
+  create(@Req() req: AuthenticatedRequest, @Body() data: TimesheetDto) { return this.service.create(req.user.tenantId, data); }
+  @Post('upload') @RequirePermission('timesheet.manage')
+  upload(@Req() req: AuthenticatedRequest, @Body() data: ImportTimesheetsDto) { return this.service.importRows(req.user.tenantId, data.entries); }
+  @Get() @RequirePermission('timesheet.read')
+  findAll(@Req() req: AuthenticatedRequest, @Query() query: TimesheetQueryDto) { return this.service.findAll(req.user.tenantId, query); }
+  @Get(':id') @RequirePermission('timesheet.read')
+  findOne(@Req() req: AuthenticatedRequest, @Param('id') id: string) { return this.service.findOne(req.user.tenantId, id); }
+  @Patch(':id') @RequirePermission('timesheet.manage')
+  update(@Req() req: AuthenticatedRequest, @Param('id') id: string, @Body() data: UpdateTimesheetDto) { return this.service.update(req.user.tenantId, id, data); }
+  @Put(':id/absence-dates') @RequirePermission('timesheet.manage')
+  absenceDates(@Req() req: AuthenticatedRequest, @Param('id') id: string, @Body() data: AbsenceDatesDto) { return this.service.replaceAbsenceDates(req.user.tenantId, req.user.id, id, data.dates); }
+  @Get(':id/absence-shifts') @RequirePermission('timesheet.read')
+  shifts(@Req() req: AuthenticatedRequest, @Param('id') id: string) { return this.absenceShifts.resolve(req.user.tenantId, id); }
+  @Delete(':id') @RequirePermission('timesheet.manage')
+  remove(@Req() req: AuthenticatedRequest, @Param('id') id: string) { return this.service.remove(req.user.tenantId, id); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\finance\corporate-tax.controller.ts
+======================================================================
+import { Body, Controller, Get, Param, Post, Req } from '@nestjs/common';
+import { IsOptional, IsString, Length, Matches, MaxLength } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { CorporateTaxService } from './corporate-tax.service';
+
+class TaxReportDto {
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) startsOn: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) endsOn: string;
+  @IsString() @Matches(/^-?\d{1,12}(\.\d{1,2})?$/) taxableProfit: string;
+  @IsString() @Matches(/^\d{1,3}(\.\d{1,2})?$/) taxRate: string;
+  @IsOptional() @IsString() @MaxLength(1000) note?: string;
+}
+class TaxRevisionDto {
+  @IsString() @Matches(/^-?\d{1,12}(\.\d{1,2})?$/) taxableProfit: string;
+  @IsString() @Matches(/^\d{1,3}(\.\d{1,2})?$/) taxRate: string;
+  @IsString() @Length(1, 1000) note: string;
+}
+type Request = { user: { id: string; tenantId: string } };
+@Controller('corporate-tax')
+export class CorporateTaxController {
+  constructor(private readonly tax: CorporateTaxService) {}
+  @Post() @RequirePermission('invoice.issue')
+  create(@Req() req: Request, @Body() input: TaxReportDto) { return this.tax.create(req.user.tenantId, req.user.id, input); }
+  @Post(':id/revisions') @RequirePermission('invoice.issue')
+  revise(@Req() req: Request, @Param('id') id: string, @Body() input: TaxRevisionDto) { return this.tax.revise(req.user.tenantId, req.user.id, id, input); }
+  @Get() @RequirePermission('invoice.read')
+  list(@Req() req: Request) { return this.tax.list(req.user.tenantId); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\finance\credit-notes.controller.ts
+======================================================================
+import { Body, Controller, Get, Post, Req } from '@nestjs/common';
+import { Type } from 'class-transformer';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsInt, IsString, Length, Matches, Min, ValidateNested } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { CreditNotesService } from './credit-notes.service';
+
+class CreditLineDto {
+  @IsInt() @Min(0) lineIndex: number;
+  @IsString() @Matches(/^\d{1,12}(\.\d{1,2})?$/) amount: string;
+}
+class CreditNoteDto {
+  @IsString() @Length(1, 100) requestId: string;
+  @IsString() @Length(1, 100) invoiceId: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) creditDate: string;
+  @IsString() @Length(1, 1000) reason: string;
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(500) @ValidateNested({ each: true }) @Type(() => CreditLineDto) lines: CreditLineDto[];
+}
+type Request = { user: { id: string; tenantId: string } };
+@Controller('credit-notes')
+export class CreditNotesController {
+  constructor(private readonly notes: CreditNotesService) {}
+  @Post() @RequirePermission('invoice.issue')
+  issue(@Req() req: Request, @Body() input: CreditNoteDto) { return this.notes.issue(req.user.tenantId, req.user.id, input); }
+  @Get() @RequirePermission('invoice.read')
+  list(@Req() req: Request) { return this.notes.list(req.user.tenantId); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\finance\invoices.controller.ts
+======================================================================
+import { Body, Controller, Get, Param, Post, Query, Req } from '@nestjs/common';
+import { Type } from 'class-transformer';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsOptional, IsString, Length, Matches, ValidateNested } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { InvoicesService } from './invoices.service';
+
+class LineDto {
+  @IsString() @Length(1, 500) description: string;
+  @IsString() @Matches(/^\d{1,9}(\.\d{1,3})?$/) quantity: string;
+  @IsString() @Matches(/^\d{1,12}(\.\d{1,2})?$/) unitPrice: string;
+}
+class InvoiceDto {
+  @IsString() @Length(1, 100) requestId: string;
+  @IsString() @Length(1, 100) companyId: string;
+  @IsString() @Matches(/^\d{4}-\d{2}-\d{2}$/) invoiceDate: string;
+  @IsIn(['TAXABLE', 'EXEMPT']) treatment: 'TAXABLE' | 'EXEMPT';
+  @IsOptional() @IsString() @Length(1, 50) supplierVatNumber?: string;
+  @IsOptional() @IsString() @Length(1, 50) clientVatNumber?: string;
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(500) @ValidateNested({ each: true }) @Type(() => LineDto) lines: LineDto[];
+}
+type Request = { user: { id: string; tenantId: string } };
+
+@Controller('invoices')
+export class InvoicesController {
+  constructor(private readonly invoices: InvoicesService) {}
+  @Post() @RequirePermission('invoice.issue')
+  issue(@Req() req: Request, @Body() input: InvoiceDto) { return this.invoices.issue(req.user.tenantId, req.user.id, input); }
+  @Post('preview') @RequirePermission('invoice.issue')
+  preview(@Body() input: InvoiceDto) { return this.invoices.preview(input); }
+  @Get() @RequirePermission('invoice.read')
+  list(@Req() req: Request) { return this.invoices.list(req.user.tenantId); }
+  @Get('vat-report') @RequirePermission('invoice.read')
+  report(@Req() req: Request, @Query('from') from: string, @Query('to') to: string) { return this.invoices.report(req.user.tenantId, from, to); }
+  @Get(':id') @RequirePermission('invoice.read')
+  get(@Req() req: Request, @Param('id') id: string) { return this.invoices.get(req.user.tenantId, id); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\hr\attendance.controller.ts
+======================================================================
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Req } from '@nestjs/common';
+import { AttendanceMode } from '@prisma/client';
+import { IsEnum, IsIn, IsISO8601, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, Min } from 'class-validator';
+import { AllowAttendanceBackground, RequirePermission } from '../access/access.guard';
+import { AssignmentsService } from './assignments.service';
+import { AttendanceService } from './attendance.service';
+
+type RequestWithUser = { user: { id: string; tenantId: string; role: string } };
+class AssignmentDto {
+  @IsString() @Length(1, 100) employeeId: string;
+  @IsString() @Length(1, 100) siteId: string;
+}
+class AttendanceDto {
+  @IsEnum(AttendanceMode) mode: AttendanceMode;
+  @IsOptional() @IsNumber({ allowNaN: false, allowInfinity: false }) @Min(-90) @Max(90) latitude?: number;
+  @IsOptional() @IsNumber({ allowNaN: false, allowInfinity: false }) @Min(-180) @Max(180) longitude?: number;
+}
+class CheckInDto extends AttendanceDto {
+  @IsString() @Length(1, 100) siteId: string;
+}
+class GeofenceEventDto {
+  @IsUUID('4') eventId: string;
+  @IsString() @Length(1, 100) siteId: string;
+  @IsIn(['ENTER', 'EXIT']) transition: 'ENTER' | 'EXIT';
+  @IsISO8601({ strict: true }) @Matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/) occurredAt: string;
+  @IsNumber({ allowNaN: false, allowInfinity: false }) @Min(-90) @Max(90) latitude: number;
+  @IsNumber({ allowNaN: false, allowInfinity: false }) @Min(-180) @Max(180) longitude: number;
+}
+
+@Controller()
+export class AttendanceController {
+  constructor(private readonly assignments: AssignmentsService, private readonly attendance: AttendanceService) {}
+  @Post('assignments') @RequirePermission('attendance.configure')
+  assign(@Req() req: RequestWithUser, @Body() data: AssignmentDto) { return this.assignments.create(req.user.tenantId, data.employeeId, data.siteId); }
+  @Get('assignments') @RequirePermission('attendance.assignments.read')
+  list(@Req() req: RequestWithUser) { return this.assignments.list(req.user.tenantId, req.user.id, req.user.role); }
+  @Patch('assignments/:id/end') @RequirePermission('attendance.configure')
+  end(@Req() req: RequestWithUser, @Param('id') id: string) { return this.assignments.end(req.user.tenantId, id); }
+  @Post('attendance/check-in') @HttpCode(200) @RequirePermission('attendance.self')
+  checkIn(@Req() req: RequestWithUser, @Body() data: CheckInDto) { return this.attendance.checkIn(req.user.tenantId, req.user.id, data); }
+  @Post('attendance/geofence-events') @AllowAttendanceBackground() @RequirePermission('attendance.self')
+  geofenceEvent(@Req() req: RequestWithUser, @Body() data: GeofenceEventDto) { return this.attendance.syncGeofenceEvent(req.user.tenantId, req.user.id, data); }
+  @Get('attendance/current') @AllowAttendanceBackground() @RequirePermission('attendance.self')
+  current(@Req() req: RequestWithUser) { return this.attendance.getCurrent(req.user.tenantId, req.user.id); }
+  @Get('attendance/my-shifts') @RequirePermission('attendance.self')
+  myShifts(@Req() req: RequestWithUser) { return this.attendance.getMyShifts(req.user.tenantId, req.user.id); }
+  @Post('attendance/check-out') @HttpCode(200) @RequirePermission('attendance.self')
+  checkOut(@Req() req: RequestWithUser, @Body() data: AttendanceDto) { return this.attendance.checkOut(req.user.tenantId, req.user.id, data); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\hr\documents.controller.ts
+======================================================================
+import { Body, Controller, Get, Param, Post, Req, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { IsOptional, IsString, Length, Matches } from 'class-validator';
+import type { Response } from 'express';
+import { RequirePermission } from '../access/access.guard';
+import { DocumentsService } from './documents.service';
+
+class DocumentDto {
+  @IsString() @Length(1, 100) employeeId: string;
+  @IsString() @Length(1, 100) documentType: string;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) issuedOn?: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) expiresOn: string;
+}
+type Request = { user: { id: string; tenantId: string } };
+@Controller('employee-documents')
+export class DocumentsController {
+  constructor(private readonly documents: DocumentsService) {}
+  @Post() @RequirePermission('document.manage')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 4 } }))
+  upload(@Req() req: Request, @Body() input: DocumentDto, @UploadedFile() file?: { buffer: Buffer }) { return this.documents.upload(req.user.tenantId, req.user.id, input, file?.buffer as Buffer); }
+  @Get() @RequirePermission('document.manage')
+  list(@Req() req: Request) { return this.documents.list(req.user.tenantId); }
+  @Get(':id') @RequirePermission('document.manage')
+  async download(@Req() req: Request, @Param('id') id: string, @Res({ passthrough: true }) response: Response) {
+    const bytes = await this.documents.download(req.user.tenantId, id);
+    response.setHeader('Content-Type', 'application/octet-stream');
+    response.setHeader('Content-Disposition', 'attachment; filename="employee-document"');
+    response.setHeader('X-Content-Type-Options', 'nosniff'); response.setHeader('Cache-Control', 'private, no-store');
+    return new StreamableFile(bytes);
+  }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\hr\leave.controller.ts
+======================================================================
+import { Body, Controller, Get, Param, Patch, Post, Req } from '@nestjs/common';
+import { IsIn, IsOptional, IsString, Length, Matches, MaxLength } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { LeaveService } from './leave.service';
+
+type RequestWithUser = { user: { id: string; tenantId: string } };
+class MedicalLeaveDto {
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) startsOn: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) endsOn: string;
+  @IsOptional() @IsString() @Length(1, 100) proofId?: string;
+  @IsOptional() @IsIn(['MEDICAL', 'ANNUAL']) leaveType?: 'MEDICAL' | 'ANNUAL';
+}
+class LeaveDecisionDto {
+  @IsIn(['APPROVED', 'REJECTED']) decision: 'APPROVED' | 'REJECTED';
+  @IsOptional() @IsString() @MaxLength(1000) note?: string;
+}
+
+@Controller('leave')
+export class LeaveController {
+  constructor(private readonly leave: LeaveService) {}
+  @Post() @RequirePermission('leave.self')
+  request(@Req() req: RequestWithUser, @Body() data: MedicalLeaveDto) { return this.leave.request(req.user.tenantId, req.user.id, data); }
+  @Get('mine') @RequirePermission('leave.self')
+  mine(@Req() req: RequestWithUser) { return this.leave.mine(req.user.tenantId, req.user.id); }
+  @Get() @RequirePermission('leave.review')
+  list(@Req() req: RequestWithUser) { return this.leave.list(req.user.tenantId); }
+  @Patch(':id/decision') @RequirePermission('leave.review')
+  decide(@Req() req: RequestWithUser, @Param('id') id: string, @Body() data: LeaveDecisionDto) { return this.leave.decide(req.user.tenantId, req.user.id, id, data); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\hr\medical-proof.controller.ts
+======================================================================
+import { Controller, Get, Param, Post, Req, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
+import { RequirePermission } from '../access/access.guard';
+import { MedicalProofService } from './medical-proof.service';
+
+type RequestWithUser = { user: { id: string; tenantId: string; role: string } };
+
+@Controller('medical-proofs')
+export class MedicalProofController {
+  constructor(private readonly proofs: MedicalProofService) {}
+
+  @Post() @RequirePermission('leave.self')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 0 } }))
+  upload(@Req() req: RequestWithUser, @UploadedFile() file?: { buffer: Buffer }) {
+    return this.proofs.upload(req.user.tenantId, req.user.id, file?.buffer as Buffer);
+  }
+
+  @Get(':id') @RequirePermission('medicalProof.read')
+  async download(@Req() req: RequestWithUser, @Param('id') id: string, @Res({ passthrough: true }) response: Response) {
+    const bytes = await this.proofs.download(req.user.tenantId, req.user.id, req.user.role, id);
+    response.setHeader('Content-Type', 'application/octet-stream');
+    response.setHeader('Content-Disposition', 'attachment; filename="medical-certificate"');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Cache-Control', 'private, no-store');
+    return new StreamableFile(bytes);
+  }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\hr\project-managers.controller.ts
+======================================================================
+import { Body, Controller, Delete, Get, Param, Post, Query, Req } from '@nestjs/common';
+import { IsInt, IsOptional, IsString, Length, Matches, Max, Min } from 'class-validator';
+import { Type } from 'class-transformer';
+import { RequirePermission } from '../access/access.guard';
+import { ProjectManagersService } from './project-managers.service';
+import { AttendanceReportService } from './attendance-report.service';
+
+class ManagerAssignmentDto {
+  @IsString() @Length(1, 100) siteId: string;
+  @IsString() @Length(1, 100) userId: string;
+}
+class ReportQueryDto {
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) from: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) to: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000000) offset?: number;
+}
+type Request = { user: { id: string; tenantId: string; role: string } };
+@Controller()
+export class ProjectManagersController {
+  constructor(private readonly managers: ProjectManagersService, private readonly attendance: AttendanceReportService) {}
+  @Get('project-managers') @RequirePermission('project.assign')
+  users(@Req() req: Request) { return this.managers.managers(req.user.tenantId); }
+  @Get('site-managers') @RequirePermission('project.assign')
+  list(@Req() req: Request) { return this.managers.list(req.user.tenantId); }
+  @Post('site-managers') @RequirePermission('project.assign')
+  assign(@Req() req: Request, @Body() input: ManagerAssignmentDto) { return this.managers.assign(req.user.tenantId, req.user.id, input.siteId, input.userId); }
+  @Delete('site-managers/:id') @RequirePermission('project.assign')
+  remove(@Req() req: Request, @Param('id') id: string) { return this.managers.remove(req.user.tenantId, id); }
+  @Get('attendance/report') @RequirePermission('attendance.read')
+  report(@Req() req: Request, @Query() query: ReportQueryDto) { return this.attendance.list(req.user.tenantId, req.user.id, req.user.role, query.from, query.to, query.offset); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\hr\shifts.controller.ts
+======================================================================
+import { Body, Controller, Get, Param, Patch, Post, Req } from '@nestjs/common';
+import { IsInt, IsOptional, IsString, Length, Matches, Max, Min } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { ShiftsService } from './shifts.service';
+
+type RequestWithUser = { user: { id: string; tenantId: string; role: string } };
+class CreateShiftDto {
+  @IsString() @Length(1, 100) siteId: string;
+  @IsString() @Length(1, 200) name: string;
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) startTime: string;
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) endTime: string;
+  @IsInt() @Min(0) @Max(1438) breakMinutes: number;
+  @IsString() @Length(1, 100) timeZone: string;
+}
+class AssignShiftDto {
+  @IsString() @Length(1, 100) employeeId: string;
+  @IsString() @Length(1, 100) shiftId: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) startsOn: string;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) endsOn?: string;
+}
+class EndShiftDto {
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) endsOn: string;
+}
+
+@Controller()
+export class ShiftsController {
+  constructor(private readonly shifts: ShiftsService) {}
+  @Get('shifts') @RequirePermission('site.read')
+  list(@Req() req: RequestWithUser) { return this.shifts.list(req.user.tenantId, req.user.id, req.user.role); }
+  @Post('shifts') @RequirePermission('attendance.configure')
+  create(@Req() req: RequestWithUser, @Body() data: CreateShiftDto) { return this.shifts.create(req.user.tenantId, data); }
+  @Get('shift-assignments') @RequirePermission('attendance.assignments.read')
+  listAssignments(@Req() req: RequestWithUser) { return this.shifts.listAssignments(req.user.tenantId, req.user.id, req.user.role); }
+  @Post('shift-assignments') @RequirePermission('attendance.configure')
+  assign(@Req() req: RequestWithUser, @Body() data: AssignShiftDto) { return this.shifts.assign(req.user.tenantId, data); }
+  @Patch('shift-assignments/:id/end') @RequirePermission('attendance.configure')
+  end(@Req() req: RequestWithUser, @Param('id') id: string, @Body() data: EndShiftDto) { return this.shifts.end(req.user.tenantId, id, data.endsOn); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\hr\sites.controller.ts
+======================================================================
+import { Body, Controller, Delete, Get, Param, Patch, Post, Req } from '@nestjs/common';
+import { OmitType, PartialType } from '@nestjs/mapped-types';
+import { AttendanceMode } from '@prisma/client';
+import { IsEnum, IsInt, IsNumber, IsString, Length, Max, Min } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { SitesService } from './sites.service';
+
+class SiteDto {
+  @IsString() @Length(1, 100) companyId: string;
+  @IsString() @Length(1, 200) name: string;
+  @IsNumber({ allowNaN: false, allowInfinity: false }) @Min(-90) @Max(90) latitude: number;
+  @IsNumber({ allowNaN: false, allowInfinity: false }) @Min(-180) @Max(180) longitude: number;
+  @IsInt() @Min(1) @Max(100000) radiusMeters: number;
+  @IsEnum(AttendanceMode) attendanceMode: AttendanceMode;
+}
+class UpdateSiteDto extends PartialType(OmitType(SiteDto, ['companyId'] as const)) {}
+type RequestWithUser = { user: { id: string; tenantId: string; role: string } };
+
+@Controller('sites')
+export class SitesController {
+  constructor(private readonly sites: SitesService) {}
+  @Get() @RequirePermission('site.read')
+  list(@Req() req: RequestWithUser) { return this.sites.list(req.user.tenantId, req.user.id, req.user.role); }
+  @Get(':id') @RequirePermission('site.read')
+  findOne(@Req() req: RequestWithUser, @Param('id') id: string) { return this.sites.findOne(req.user.tenantId, id, req.user.id, req.user.role); }
+  @Post() @RequirePermission('attendance.configure')
+  create(@Req() req: RequestWithUser, @Body() data: SiteDto) { return this.sites.create(req.user.tenantId, data); }
+  @Patch(':id') @RequirePermission('attendance.configure')
+  update(@Req() req: RequestWithUser, @Param('id') id: string, @Body() data: UpdateSiteDto) { return this.sites.update(req.user.tenantId, id, data); }
+  @Delete(':id') @RequirePermission('attendance.configure')
+  remove(@Req() req: RequestWithUser, @Param('id') id: string) { return this.sites.remove(req.user.tenantId, id); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\hr\transport.controller.ts
+======================================================================
+import { Body, Controller, Get, Param, Patch, Post, Req } from '@nestjs/common';
+import { IsOptional, IsString, Length, Matches } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { TransportService } from './transport.service';
+
+class TransportDto {
+  @IsString() @Length(1, 100) employeeId: string;
+  @IsString() @Length(1, 100) siteId: string;
+  @IsString() @Length(1, 200) pickupLocation: string;
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) pickupTime: string;
+  @IsString() @Length(1, 200) vehicle: string;
+  @IsString() @Length(1, 200) driverContact: string;
+  @IsString() @Length(1, 100) timeZone: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) startsOn: string;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) endsOn?: string;
+}
+class EndDto { @Matches(/^\d{4}-\d{2}-\d{2}$/) endsOn: string; }
+type Request = { user: { id: string; tenantId: string } };
+@Controller('transport')
+export class TransportController {
+  constructor(private readonly transport: TransportService) {}
+  @Get('mine') @RequirePermission('attendance.self')
+  mine(@Req() req: Request) { return this.transport.mine(req.user.tenantId, req.user.id); }
+  @Get() @RequirePermission('transport.manage')
+  list(@Req() req: Request) { return this.transport.list(req.user.tenantId); }
+  @Post() @RequirePermission('transport.manage')
+  create(@Req() req: Request, @Body() input: TransportDto) { return this.transport.create(req.user.tenantId, input); }
+  @Patch(':id/end') @RequirePermission('transport.manage')
+  end(@Req() req: Request, @Param('id') id: string, @Body() input: EndDto) { return this.transport.end(req.user.tenantId, id, input.endsOn); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\inventory\inventory.controller.ts
+======================================================================
+import { inventoryOffset } from './pagination';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { AssetFault } from '@prisma/client';
+import { IsEnum, IsIn, IsOptional, IsString, Length, Matches, MaxLength } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { InventoryService } from './inventory.service';
+
+type RequestWithUser = { user: { id: string; tenantId: string } };
+class CreateAssetDto {
+  @IsString() @Length(1, 50) @Matches(/\S/) code: string;
+  @IsString() @Length(1, 200) @Matches(/\S/) name: string;
+}
+class IssueDto {
+  @IsString() @Length(1, 100) assetId: string;
+  @IsString() @Length(1, 100) employeeId: string;
+}
+class CloseDto {
+  @IsIn(['RETURNED', 'LOST', 'DAMAGED']) status: 'RETURNED' | 'LOST' | 'DAMAGED';
+  @IsOptional() @IsEnum(AssetFault) fault?: AssetFault;
+  @IsOptional() @IsString() @MaxLength(1000) note?: string;
+}
+class InvestigationDto {
+  @IsIn(['CONFIRMED', 'NOT_NEGLIGENT']) status: 'CONFIRMED' | 'NOT_NEGLIGENT';
+  @IsString() @Length(1, 1000) @Matches(/\S/) note: string;
+}
+
+@Controller('inventory')
+export class InventoryController {
+  constructor(private readonly inventory: InventoryService) {}
+  @Post('assets') @RequirePermission('inventory.manage')
+  create(@Req() req: RequestWithUser, @Body() data: CreateAssetDto) { return this.inventory.createAsset(req.user.tenantId, data); }
+  @Get('assets') @RequirePermission('inventory.read')
+  assets(@Req() req: RequestWithUser, @Query('offset') offset?: string, @Query('available') available?: string) { return this.inventory.listAssets(req.user.tenantId, inventoryOffset(offset), available === 'true'); }
+  @Get('assets/summary') @RequirePermission('inventory.read')
+  summary(@Req() req: RequestWithUser) { return this.inventory.assetSummary(req.user.tenantId); }
+  @Get('employees') @RequirePermission('inventory.read')
+  employees(@Req() req: RequestWithUser) { return this.inventory.listEmployees(req.user.tenantId); }
+  @Get('custodies') @RequirePermission('inventory.read')
+  custodies(@Req() req: RequestWithUser, @Query('offset') offset?: string) { return this.inventory.listCustody(req.user.tenantId, inventoryOffset(offset)); }
+  @Get('investigations') @RequirePermission('inventory.read')
+  investigations(@Req() req: RequestWithUser, @Query('offset') offset?: string) { return this.inventory.listInvestigations(req.user.tenantId, inventoryOffset(offset)); }
+  @Patch('investigations/:id') @RequirePermission('asset.investigate')
+  investigate(@Req() req: RequestWithUser, @Param('id') id: string, @Body() data: InvestigationDto) { return this.inventory.decideInvestigation(req.user.tenantId, req.user.id, id, data); }
+  @Post('custodies') @RequirePermission('inventory.manage')
+  issue(@Req() req: RequestWithUser, @Body() data: IssueDto) { return this.inventory.issue(req.user.tenantId, req.user.id, data); }
+  @Patch('custodies/:id/close') @RequirePermission('inventory.manage')
+  close(@Req() req: RequestWithUser, @Param('id') id: string, @Body() data: CloseDto) { return this.inventory.close(req.user.tenantId, req.user.id, id, data); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\inventory\recoveries.controller.ts
+======================================================================
+import { inventoryOffset } from './pagination';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { IsIn, IsOptional, IsString, Length, MaxLength } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { RecoveriesService } from './recoveries.service';
+
+class RecoveryDto { @IsOptional() @IsString() @MaxLength(1000) note?: string; }
+class RepairDto { @IsString() @Length(1, 1000) note: string; }
+class ReversalDto {
+  @IsIn(['APPROVED', 'REJECTED']) decision: 'APPROVED' | 'REJECTED';
+  @IsString() @Length(1, 1000) note: string;
+}
+type Request = { user: { id: string; tenantId: string } };
+@Controller('inventory')
+export class RecoveriesController {
+  constructor(private readonly recoveries: RecoveriesService) {}
+  @Post('custodies/:id/recovery') @RequirePermission('inventory.manage')
+  recover(@Req() req: Request, @Param('id') id: string, @Body() input: RecoveryDto) { return this.recoveries.recover(req.user.tenantId, req.user.id, id, input.note); }
+  @Post('custodies/:id/repair') @RequirePermission('inventory.manage')
+  repair(@Req() req: Request, @Param('id') id: string, @Body() input: RepairDto) { return this.recoveries.repair(req.user.tenantId, req.user.id, id, input.note); }
+  @Get('reversals') @RequirePermission('asset.deduction.read')
+  list(@Req() req: Request, @Query('offset') offset?: string) { return this.recoveries.list(req.user.tenantId, inventoryOffset(offset)); }
+  @Patch('reversals/:id/decision') @RequirePermission('asset.deduction.approve')
+  decide(@Req() req: Request, @Param('id') id: string, @Body() input: ReversalDto) { return this.recoveries.decide(req.user.tenantId, req.user.id, id, input.decision, input.note); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\inventory\valuation.controller.ts
+======================================================================
+import { inventoryOffset } from './pagination';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { IsIn, IsOptional, IsString, Length, Matches, MaxLength } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { ValuationService } from './valuation.service';
+
+type RequestWithUser = { user: { id: string; tenantId: string } };
+class ValuationDto {
+  @IsString() @Matches(/^\d{1,12}(\.\d{1,2})?$/) purchaseValue: string;
+  @IsString() @Matches(/^\d{1,3}(\.\d{1,2})?$/) annualRate: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) purchasedOn: string;
+}
+class DecisionDto {
+  @IsIn(['APPROVED', 'REJECTED']) decision: 'APPROVED' | 'REJECTED';
+  @IsOptional() @IsString() @MaxLength(1000) note?: string;
+}
+class CorrectionDto extends ValuationDto {
+  @IsString() @Length(1, 1000) reason: string;
+}
+
+@Controller('inventory')
+export class ValuationController {
+  constructor(private readonly valuation: ValuationService) {}
+  @Post('assets/:id/valuation') @RequirePermission('asset.valuation.configure')
+  configure(@Req() req: RequestWithUser, @Param('id') id: string, @Body() data: ValuationDto) { return this.valuation.configure(req.user.tenantId, req.user.id, id, data); }
+  @Post('assets/:id/valuation-corrections') @RequirePermission('asset.valuation.configure')
+  correct(@Req() req: RequestWithUser, @Param('id') id: string, @Body() data: CorrectionDto) { return this.valuation.correct(req.user.tenantId, req.user.id, id, data); }
+  @Get('deductions') @RequirePermission('asset.deduction.read')
+  list(@Req() req: RequestWithUser, @Query('offset') offset?: string) { return this.valuation.list(req.user.tenantId, inventoryOffset(offset)); }
+  @Patch('deductions/:id/decision') @RequirePermission('asset.deduction.approve')
+  decide(@Req() req: RequestWithUser, @Param('id') id: string, @Body() data: DecisionDto) { return this.valuation.decide(req.user.tenantId, req.user.id, id, data); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\payroll\adjustments.controller.ts
+======================================================================
+import { Body, Controller, Get, Post, Req } from '@nestjs/common';
+import { IsIn, IsString, Length, Matches } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { AdjustmentsService } from './adjustments.service';
+
+class AdjustmentDto {
+  @IsString() @Length(1, 100) requestId: string;
+  @IsString() @Length(1, 100) sourceLineId: string;
+  @IsIn(['EARNING', 'DEDUCTION']) kind: 'EARNING' | 'DEDUCTION';
+  @IsString() @Matches(/^\d{1,12}(\.\d{1,2})?$/) amount: string;
+  @IsString() @Length(1, 1000) reason: string;
+}
+type Request = { user: { id: string; tenantId: string } };
+@Controller('payroll-adjustments')
+export class AdjustmentsController {
+  constructor(private readonly adjustments: AdjustmentsService) {}
+  @Post() @RequirePermission('payroll.finalize')
+  create(@Req() req: Request, @Body() input: AdjustmentDto) { return this.adjustments.create(req.user.tenantId, req.user.id, input); }
+  @Get() @RequirePermission('payroll.read')
+  list(@Req() req: Request) { return this.adjustments.list(req.user.tenantId); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\payroll\payroll.controller.ts
+======================================================================
+import { Body, Controller, Get, Param, Post, Put, Query, Req } from '@nestjs/common';
+import { Type } from 'class-transformer';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { PayrollService } from './payroll.service';
+
+class DeductionDto {
+  @IsString() @Length(1, 100) employeeId: string;
+  @IsString() @Matches(/^\d{1,12}(\.\d{1,2})?$/) advance: string;
+  @IsString() @Matches(/^\d{1,12}(\.\d{1,2})?$/) loan: string;
+}
+class FinalizeDto {
+  @IsString() @Length(1, 100) companyId: string;
+  @IsInt() @Min(1900) @Max(9999) year: number;
+  @IsInt() @Min(1) @Max(12) month: number;
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(5000) @ValidateNested({ each: true }) @Type(() => DeductionDto) deductions: DeductionDto[];
+  @IsOptional() @IsString() @Matches(/^[a-f0-9]{64}$/) previewHash?: string;
+  @IsOptional() @IsIn(['APPROVED', 'CORRECTION_NEEDED']) reviewDecision?: 'APPROVED' | 'CORRECTION_NEEDED';
+  @IsOptional() @IsString() @MaxLength(1000) reviewNote?: string;
+}
+class DraftQueryDto {
+  @IsString() @Length(1, 100) companyId: string;
+  @Type(() => Number) @IsInt() @Min(1900) @Max(9999) year: number;
+  @Type(() => Number) @IsInt() @Min(1) @Max(12) month: number;
+}
+type Request = { user: { id: string; tenantId: string } };
+
+@Controller('payroll')
+export class PayrollController {
+  constructor(private readonly service: PayrollService) {}
+  @Post('finalize') @RequirePermission('payroll.finalize')
+  finalize(@Req() req: Request, @Body() data: FinalizeDto) { return this.service.finalize(req.user.tenantId, req.user.id, data); }
+  @Post('preview') @RequirePermission('payroll.preview')
+  preview(@Req() req: Request, @Body() data: FinalizeDto) { return this.service.preview(req.user.tenantId, data); }
+  @Put('draft') @RequirePermission('payroll.finalize')
+  saveDraft(@Req() req: Request, @Body() data: FinalizeDto) { return this.service.saveDraft(req.user.tenantId, req.user.id, data); }
+  @Get('draft') @RequirePermission('payroll.read')
+  draft(@Req() req: Request, @Query() query: DraftQueryDto) { return this.service.draft(req.user.tenantId, query.companyId, query.year, query.month); }
+  @Post('review') @RequirePermission('payroll.review')
+  review(@Req() req: Request, @Body() data: FinalizeDto) { return this.service.review(req.user.tenantId, req.user.id, data); }
+  @Get() @RequirePermission('payroll.read')
+  list(@Req() req: Request, @Query('companyId') companyId: string) { return this.service.list(req.user.tenantId, companyId); }
+  @Get('mine') @RequirePermission('payroll.self')
+  mine(@Req() req: Request) { return this.service.mine(req.user.tenantId, req.user.id); }
+  @Get(':id') @RequirePermission('payroll.read')
+  get(@Req() req: Request, @Param('id') id: string) { return this.service.get(req.user.tenantId, id); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\payroll\salary-holds.controller.ts
+======================================================================
+import { Body, Controller, Param, Patch, Post, Req } from '@nestjs/common';
+import { IsString, Length } from 'class-validator';
+import { RequirePermission } from '../access/access.guard';
+import { SalaryHoldsService } from './salary-holds.service';
+
+class ReasonDto { @IsString() @Length(1, 1000) reason: string; }
+type Request = { user: { id: string; tenantId: string } };
+@Controller('salary-holds')
+export class SalaryHoldsController {
+  constructor(private readonly holds: SalaryHoldsService) {}
+  @Post(':lineId') @RequirePermission('payroll.finalize')
+  hold(@Req() req: Request, @Param('lineId') id: string, @Body() input: ReasonDto) { return this.holds.hold(req.user.tenantId, req.user.id, id, input.reason); }
+  @Patch(':id/release') @RequirePermission('payroll.finalize')
+  release(@Req() req: Request, @Param('id') id: string, @Body() input: ReasonDto) { return this.holds.release(req.user.tenantId, req.user.id, id, input.reason); }
+}
+
+
+======================================================================
+SOURCE: src/:\Users\farhan.ahmad\Downloads\salary-sync-flow-main\salary-sync-flow-main\Backend\backend\src\projects\projects.controller.ts
+======================================================================
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min } from 'class-validator';
+import { Type } from 'class-transformer';
+import { RequirePermission } from '../access/access.guard';
+import { ProjectsService } from './projects.service';
+
+class ProjectDto {
+  @IsString() @Length(1, 200) name: string;
+  @IsString() @Length(1, 100) companyId: string;
+  @IsString() @Length(1, 100) siteId: string;
+}
+class PeriodDto {
+  @IsString() @Length(1, 200) name: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) startsOn: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) endsOn: string;
+}
+class PhaseDto extends PeriodDto {
+  @IsString() @Length(1, 100) milestoneId: string;
+}
+class TaskDto {
+  @IsString() @Length(1, 100) phaseId: string;
+  @IsOptional() @IsString() @Length(1, 100) parentId?: string;
+  @IsIn(['ATOMIC', 'SUMMARY']) taskType: 'ATOMIC' | 'SUMMARY';
+  @IsString() @Length(1, 200) title: string;
+  @IsOptional() @IsString() @MaxLength(5000) description?: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) startsOn: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) endsOn: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(20) @IsString({ each: true }) @MaxLength(50, { each: true }) tags?: string[];
+}
+class UpdateTaskDto {
+  @IsOptional() @IsString() @Length(1, 200) title?: string;
+  @IsOptional() @IsString() @MaxLength(5000) description?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(20) @IsString({ each: true }) @MaxLength(50, { each: true }) tags?: string[];
+}
+class MemberDto { @IsString() @Length(1, 100) userId: string }
+class CommentDto { @IsString() @Length(1, 5000) body: string }
+class ArchiveDto { @IsBoolean() archived: boolean }
+class HistoryQueryDto { @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000000) offset?: number }
+class ConfirmImportDto { @IsArray() @ArrayMinSize(1) @ArrayMaxSize(1000) rows: unknown[] }
+class TemplateDto { @IsString() @Length(1, 120) name: string }
+class StatusDto { @IsIn(['TODO', 'IN_PROGRESS']) status: 'TODO' | 'IN_PROGRESS' }
+class ScheduleDto {
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) startsOn: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) endsOn: string;
+}
+class ShiftScheduleDto { @IsInt() @Min(-36500) @Max(36500) days: number }
+class ActualDatesDto {
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) actualStartsOn?: string | null;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) actualEndsOn?: string | null;
+}
+class DependencyDto {
+  @IsString() @Length(1, 100) predecessorId: string;
+  @IsString() @Length(1, 100) successorId: string;
+}
+type Request = { user: { id: string; tenantId: string; role: string } };
+
+@Controller('projects')
+export class ProjectsController {
+  constructor(private readonly projects: ProjectsService) {}
+  @Get('my-tasks') @RequirePermission('project.read')
+  mine(@Req() req: Request) { return this.projects.mine(req.user); }
+  @Get('templates') @RequirePermission('project.manage')
+  templates(@Req() req: Request) { return this.projects.templates(req.user); }
+  @Get('templates/:templateId') @RequirePermission('project.manage')
+  template(@Req() req: Request, @Param('templateId') id: string) { return this.projects.template(req.user, id); }
+  @Post('templates') @RequirePermission('project.manage')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 1 } }))
+  createTemplate(@Req() req: Request, @Body() input: TemplateDto, @UploadedFile() file?: { originalname: string; buffer: Buffer }) { return this.projects.createTemplate(req.user, input.name, file); }
+  @Post(':projectId/templates/:templateId/apply') @RequirePermission('project.manage')
+  applyTemplate(@Req() req: Request, @Param('projectId') projectId: string, @Param('templateId') templateId: string, @Body() input: ConfirmImportDto) { return this.projects.applyTemplate(req.user, projectId, templateId, input.rows); }
+  @Get() @RequirePermission('project.read')
+  list(@Req() req: Request, @Query('archived') archived?: string) { return this.projects.list(req.user, archived === 'true'); }
+  @Post() @RequirePermission('project.manage')
+  create(@Req() req: Request, @Body() input: ProjectDto) { return this.projects.create(req.user, input); }
+  @Patch(':projectId/archive') @RequirePermission('project.manage')
+  archive(@Req() req: Request, @Param('projectId') id: string, @Body() input: ArchiveDto) { return this.projects.archive(req.user, id, input.archived); }
+  @Post(':projectId/members') @RequirePermission('project.manage')
+  member(@Req() req: Request, @Param('projectId') id: string, @Body() input: MemberDto) { return this.projects.addMember(req.user, id, input.userId); }
+  @Get(':projectId/people') @RequirePermission('project.manage')
+  people(@Req() req: Request, @Param('projectId') id: string) { return this.projects.people(req.user, id); }
+  @Post(':projectId/milestones') @RequirePermission('project.manage')
+  milestone(@Req() req: Request, @Param('projectId') id: string, @Body() input: PeriodDto) { return this.projects.milestone(req.user, id, input); }
+  @Post(':projectId/phases') @RequirePermission('project.manage')
+  phase(@Req() req: Request, @Param('projectId') id: string, @Body() input: PhaseDto) { return this.projects.phase(req.user, id, input); }
+  @Post(':projectId/tasks') @RequirePermission('project.manage')
+  task(@Req() req: Request, @Param('projectId') id: string, @Body() input: TaskDto) { return this.projects.task(req.user, id, input); }
+  @Patch(':projectId/tasks/:taskId') @RequirePermission('project.manage')
+  editTask(@Req() req: Request, @Param('projectId') id: string, @Param('taskId') taskId: string, @Body() input: UpdateTaskDto) { return this.projects.editTask(req.user, id, taskId, input); }
+  @Get(':projectId/tasks') @RequirePermission('project.read')
+  tasks(@Req() req: Request, @Param('projectId') id: string, @Query('mine') mine?: string) { return this.projects.tasks(req.user, id, mine === 'true'); }
+  @Get(':projectId/hierarchy') @RequirePermission('project.read')
+  hierarchy(@Req() req: Request, @Param('projectId') id: string) { return this.projects.hierarchy(req.user, id); }
+  @Post(':projectId/import') @RequirePermission('project.manage')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 0 } }))
+  import(@Req() req: Request, @Param('projectId') id: string, @UploadedFile() file?: { originalname: string; buffer: Buffer }) { return this.projects.importHierarchy(req.user, id, file); }
+  @Post(':projectId/import/preview') @RequirePermission('project.manage')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 0 } }))
+  previewImport(@Req() req: Request, @Param('projectId') id: string, @UploadedFile() file?: { originalname: string; buffer: Buffer }) { return this.projects.previewImport(req.user, id, file); }
+  @Post(':projectId/import/confirm') @RequirePermission('project.manage')
+  confirmImport(@Req() req: Request, @Param('projectId') id: string, @Body() input: ConfirmImportDto) { return this.projects.confirmImport(req.user, id, input.rows); }
+  @Post(':projectId/dependencies') @RequirePermission('project.manage')
+  dependency(@Req() req: Request, @Param('projectId') id: string, @Body() input: DependencyDto) { return this.projects.dependency(req.user, id, input.predecessorId, input.successorId); }
+  @Delete(':projectId/dependencies/:predecessorId/:successorId') @RequirePermission('project.manage')
+  removeDependency(@Req() req: Request, @Param('projectId') id: string, @Param('predecessorId') predecessorId: string, @Param('successorId') successorId: string) { return this.projects.removeDependency(req.user, id, predecessorId, successorId); }
+  @Post(':projectId/baseline') @RequirePermission('project.manage')
+  baseline(@Req() req: Request, @Param('projectId') id: string) { return this.projects.baseline(req.user, id); }
+  @Patch(':projectId/tasks/:taskId/schedule') @RequirePermission('project.manage')
+  schedule(@Req() req: Request, @Param('projectId') id: string, @Param('taskId') taskId: string, @Body() input: ScheduleDto) { return this.projects.updateSchedule(req.user, id, taskId, input); }
+  @Patch(':projectId/tasks/:taskId/shift') @RequirePermission('project.manage')
+  shift(@Req() req: Request, @Param('projectId') id: string, @Param('taskId') taskId: string, @Body() input: ShiftScheduleDto) { return this.projects.shiftSummary(req.user, id, taskId, input.days); }
+  @Patch(':projectId/tasks/:taskId/actual-dates') @RequirePermission('project.read')
+  actualDates(@Req() req: Request, @Param('projectId') id: string, @Param('taskId') taskId: string, @Body() input: ActualDatesDto) { return this.projects.updateActualDates(req.user, id, taskId, input); }
+  @Patch(':projectId/tasks/:taskId/status') @RequirePermission('project.read')
+  status(@Req() req: Request, @Param('projectId') id: string, @Param('taskId') taskId: string, @Body() input: StatusDto) { return this.projects.updateStatus(req.user, id, taskId, input.status); }
+  @Get(':projectId/tasks/:taskId/comments') @RequirePermission('project.read')
+  comments(@Req() req: Request, @Param('projectId') id: string, @Param('taskId') taskId: string) { return this.projects.comments(req.user, id, taskId); }
+  @Get(':projectId/tasks/:taskId/history') @RequirePermission('project.read')
+  history(@Req() req: Request, @Param('projectId') id: string, @Param('taskId') taskId: string, @Query() query: HistoryQueryDto) { return this.projects.history(req.user, id, taskId, query.offset ?? 0); }
+  @Post(':projectId/tasks/:taskId/comments') @RequirePermission('project.read')
+  comment(@Req() req: Request, @Param('projectId') id: string, @Param('taskId') taskId: string, @Body() input: CommentDto) { return this.projects.comment(req.user, id, taskId, input.body); }
+  @Post(':projectId/tasks/:taskId/complete') @RequirePermission('project.read')
+  @UseInterceptors(FileInterceptor('image', { limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 0 } }))
+  complete(@Req() req: Request, @Param('projectId') id: string, @Param('taskId') taskId: string, @UploadedFile() file?: { buffer: Buffer }) { return this.projects.complete(req.user, id, taskId, file?.buffer); }
+  @Get(':projectId/tasks/:taskId/attachments/:attachmentId') @RequirePermission('project.read')
+  async attachment(@Req() req: Request, @Param('projectId') id: string, @Param('taskId') taskId: string, @Param('attachmentId') attachmentId: string, @Res({ passthrough: true }) response: Response) {
+    const file = await this.projects.attachment(req.user, id, taskId, attachmentId);
+    response.setHeader('Content-Type', file.contentType);
+    response.setHeader('Content-Disposition', 'attachment; filename="completion-evidence"');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Cache-Control', 'private, no-store');
+    return new StreamableFile(file.bytes);
+  }
+  @Post(':projectId/tasks/:taskId/attachments') @RequirePermission('project.read')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 0 } }))
+  uploadAttachment(@Req() req: Request, @Param('projectId') id: string, @Param('taskId') taskId: string, @UploadedFile() file?: { buffer: Buffer; originalname: string }) { return this.projects.uploadAttachment(req.user, id, taskId, file); }
+  @Post(':projectId/tasks/:taskId/assignees') @RequirePermission('project.manage')
+  assign(@Req() req: Request, @Param('projectId') id: string, @Param('taskId') taskId: string, @Body() input: MemberDto) { return this.projects.assign(req.user, id, taskId, input.userId); }
+  @Delete(':projectId/tasks/:taskId/assignees/:userId') @RequirePermission('project.manage')
+  unassign(@Req() req: Request, @Param('projectId') id: string, @Param('taskId') taskId: string, @Param('userId') userId: string) { return this.projects.unassign(req.user, id, taskId, userId); }
+}
+
+======================================================================
+SOURCE: src/access/permissions.ts
+======================================================================
+const permissions: Readonly<Record<string, readonly string[]>> = {
+  'session.read': ['ADMIN', 'HR', 'FINANCE_MANAGER', 'PROJECT_MANAGER', 'INVENTORY_MANAGER', 'EMPLOYEE'],
+  'attendance.configure': ['HR'],
+  'attendance.read': ['ADMIN', 'HR', 'PROJECT_MANAGER'],
+  'transport.manage': ['HR'],
+  'project.assign': ['ADMIN', 'HR'],
+  'project.read': ['ADMIN', 'HR', 'FINANCE_MANAGER', 'PROJECT_MANAGER', 'INVENTORY_MANAGER', 'EMPLOYEE'],
+  'project.manage': ['ADMIN', 'HR', 'PROJECT_MANAGER'],
+  'finance.manage': ['ADMIN', 'FINANCE_MANAGER'],
+  'payroll.read': ['ADMIN', 'HR', 'FINANCE_MANAGER'],
+  'payroll.self': ['EMPLOYEE'],
+  'payroll.finalize': ['FINANCE_MANAGER'],
+  'payroll.preview': ['HR', 'FINANCE_MANAGER'],
+  'payroll.review': ['HR'],
+  'invoice.read': ['ADMIN', 'FINANCE_MANAGER'],
+  'invoice.issue': ['FINANCE_MANAGER'],
+  'company.read': ['ADMIN', 'HR', 'FINANCE_MANAGER'],
+  'company.manage': ['ADMIN', 'HR'],
+  'employee.read': ['ADMIN', 'HR', 'FINANCE_MANAGER'],
+  'employee.manage': ['ADMIN', 'HR'],
+  'users.manage': ['ADMIN'],
+  'timesheet.read': ['ADMIN', 'HR', 'FINANCE_MANAGER'],
+  'timesheet.manage': ['ADMIN', 'HR'],
+  'site.read': ['ADMIN', 'HR'],
+  'attendance.assignments.read': ['ADMIN', 'HR'],
+  'attendance.self': ['EMPLOYEE'],
+  'leave.self': ['EMPLOYEE'],
+  'leave.review': ['ADMIN', 'HR'],
+  'document.manage': ['ADMIN', 'HR'],
+  'medicalProof.read': ['ADMIN', 'HR', 'EMPLOYEE'],
+  'inventory.read': ['ADMIN', 'HR', 'FINANCE_MANAGER', 'INVENTORY_MANAGER'],
+  'inventory.manage': ['ADMIN', 'INVENTORY_MANAGER'],
+  'asset.investigate': ['HR', 'INVENTORY_MANAGER'],
+  'asset.valuation.configure': ['ADMIN', 'HR', 'FINANCE_MANAGER'],
+  'asset.deduction.read': ['ADMIN', 'HR', 'FINANCE_MANAGER'],
+  'asset.deduction.approve': ['FINANCE_MANAGER'],
+};
+
+export function hasPermission(role: string, permission: string): boolean {
+  return permissions[permission]?.includes(role) ?? false;
+}
+
+export function permissionsForRole(role: string): string[] {
+  return Object.keys(permissions).filter((permission) => hasPermission(role, permission));
+}
+
+======================================================================
+SOURCE: src/access/access.guard.ts
+======================================================================
+import { CanActivate, ExecutionContext, ForbiddenException, Injectable, SetMetadata, UnauthorizedException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { PrismaService } from '../../prisma/prisma.service';
+import { passwordTokenVersion, verifyAccessToken } from './credentials';
+import { hasPermission } from './permissions';
+
+export const Public = () => SetMetadata('public', true);
+export const RequirePermission = (permission: string) => SetMetadata('permission', permission);
+export const AllowAttendanceBackground = () => SetMetadata('attendanceBackground', true);
+
+@Injectable()
+export class AccessGuard implements CanActivate {
+  constructor(private readonly reflector: Reflector, private readonly prisma: PrismaService) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const targets = [context.getHandler(), context.getClass()];
+    if (this.reflector.getAllAndOverride<boolean>('public', targets)) return true;
+    const permission = this.reflector.getAllAndOverride<string>('permission', targets);
+    if (!permission) throw new ForbiddenException();
+    const request = context.switchToHttp().getRequest();
+    const authorization = request.headers.authorization;
+    if (typeof authorization !== 'string' || !authorization.startsWith('Bearer ')) throw new UnauthorizedException();
+    const secret = process.env.JWT_SECRET;
+    if (!secret || secret.length < 32) throw new UnauthorizedException();
+    let claims: ReturnType<typeof verifyAccessToken>;
+    try { claims = verifyAccessToken(authorization.slice(7), secret); }
+    catch { throw new UnauthorizedException(); }
+    if (claims.scope === 'attendance-background' && !this.reflector.getAllAndOverride<boolean>('attendanceBackground', targets)) throw new ForbiddenException();
+    if (claims.scope === 'attendance-background' && !await this.prisma.attendanceBackgroundSession.findFirst({ where: { id: claims.backgroundSessionId, userId: claims.userId, user: { tenantId: claims.tenantId }, revokedAt: null, expiresAt: { gt: new Date() } }, select: { id: true } })) throw new UnauthorizedException();
+    const user = await this.prisma.user.findUnique({ where: { id: claims.userId }, select: { id: true, tenantId: true, active: true, role: true, passwordHash: true, customRole: { select: { tenantId: true, baseRole: true, permissions: true, name: true } } } });
+    if (!user?.active || user.tenantId !== claims.tenantId || claims.passwordVersion !== passwordTokenVersion(user.passwordHash, secret)) throw new UnauthorizedException();
+    if (!hasPermission(user.role, permission)) throw new ForbiddenException();
+    if (user.customRole && (user.customRole.tenantId !== user.tenantId || user.customRole.baseRole !== user.role || (permission !== 'session.read' && !user.customRole.permissions.includes(permission)))) throw new ForbiddenException();
+    request.user = { id: user.id, tenantId: user.tenantId, role: user.role, ...(user.customRole ? { customRoleName: user.customRole.name, permissions: user.customRole.permissions } : {}) };
+    return true;
+  }
+}
+
+======================================================================
+SOURCE: Frontend/src/api/client.ts
+======================================================================
+import axios from 'axios';
+
+const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000';
+
+const api = axios.create({
+  baseURL: API_BASE,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+  withCredentials: false,
+});
+
+api.interceptors.request.use((config) => {
+  const token = sessionStorage.getItem('accessToken');
+  if (token && !config.url?.startsWith('/auth/')) config.headers.Authorization = `Bearer ${token}`;
+  return config;
+});
+
+api.interceptors.response.use((response) => response, (error) => {
+  if (error.response?.status === 401 && !error.config?.url?.startsWith('/auth/')) {
+    sessionStorage.removeItem('accessToken');
+    window.location.assign('/login');
+  }
+  return Promise.reject(error);
+});
+
+export default api;
+

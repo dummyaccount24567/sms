@@ -1,0 +1,6 @@
+{
+  "name": "Cloud-Native ERP and HRMS Platform",
+  "description": "Multi-tenant construction workforce ERP, Gantt scheduling, HRMS, attendance, inventory, payroll, VAT invoicing, and corporate tax platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
